@@ -1,7 +1,6 @@
 // HTTP server wiring the common contract and Theme 3 (Grading Catalog) routes.
 #include <chrono>
 #include <iostream>
-#include <regex>
 #include <string>
 #include <vector>
 
