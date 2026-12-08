@@ -1,12 +1,43 @@
-// Wires the HTTP routes of the common contract.
-// Add the routes required by your assigned theme below.
-
+// HTTP server wiring the common contract and Theme 3 (Grading Catalog) routes.
 #include <chrono>
 #include <iostream>
+#include <regex>
+#include <string>
+#include <vector>
 
 #include <httplib.h>
 
 #include "app.hpp"
+
+namespace {
+
+bool ParsePositiveId(const std::string& raw, int& out_id) {
+    if (raw.empty()) {
+        return false;
+    }
+    for (char c : raw) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+    }
+    try {
+        long val = std::stol(raw);
+        if (val <= 0 || val > 2000000000L) {
+            return false;
+        }
+        out_id = static_cast<int>(val);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void SendJsonError(httplib::Response& res, int status, const std::string& code, const std::string& msg) {
+    res.status = status;
+    res.set_content(map_project::ErrorBody(code, msg).dump(), "application/json; charset=utf-8");
+}
+
+}  // namespace
 
 int main() {
     using namespace map_project;
@@ -15,7 +46,7 @@ int main() {
     Store store;
     httplib::Server server;
 
-    // Rutele comune existente din șablon
+    // Common contract routes
     server.Get("/health", [&](const httplib::Request&, httplib::Response& response) {
         response.set_content(HealthBody(started_at).dump(), "application/json; charset=utf-8");
     });
@@ -33,112 +64,160 @@ int main() {
         response.set_content(HomePage(), "text/html; charset=utf-8");
     });
 
-    // --- RUTELE SPECIFICE TEMEI 3 (Catalog de note) ---
-
-    // 1. POST /students - Adaugă un student nou
+    // Theme 3: POST /students
     server.Post("/students", [&](const httplib::Request& req, httplib::Response& response) {
+        nlohmann::json body;
         try {
-            auto json_data = nlohmann::json::parse(req.body);
-            Student student;
-            student.id = store.TakeNextId();
-            student.name = json_data.at("name").get<std::string>();
-            student.group = json_data.at("group").get<std::string>();
-
-            store.AddStudent(student);
-
-            response.status = 201;
-            response.set_content(nlohmann::json(student).dump(), "application/json; charset=utf-8");
+            body = nlohmann::json::parse(req.body);
         } catch (...) {
-            response.status = 400;
-            response.set_content(ErrorBody("bad_request", "invalid student data").dump(), "application/json; charset=utf-8");
+            SendJsonError(response, 400, "validation", "invalid JSON payload");
+            return;
         }
+
+        if (!body.is_object() || !body.contains("name") || !body.contains("group") ||
+            !body["name"].is_string() || !body["group"].is_string()) {
+            SendJsonError(response, 400, "validation", "fields 'name' and 'group' are required strings");
+            return;
+        }
+
+        std::string name = body["name"].get<std::string>();
+        std::string group = body["group"].get<std::string>();
+        if (name.empty() || group.empty()) {
+            SendJsonError(response, 400, "validation", "fields 'name' and 'group' must not be empty");
+            return;
+        }
+
+        Student created = store.AddStudent(name, group);
+        response.status = 201;
+        response.set_content(nlohmann::json(created).dump(), "application/json; charset=utf-8");
     });
 
-    // 2. GET /students - Listează toți studenții alfabetic după nume
+    // Theme 3: GET /students
     server.Get("/students", [&](const httplib::Request&, httplib::Response& response) {
-        auto students = store.GetAllStudentsOrderedByName();
-        nlohmann::json json_result = students;
-        response.set_content(json_result.dump(), "application/json; charset=utf-8");
+        std::vector<Student> students = store.GetAllStudentsOrderedByName();
+        response.set_content(nlohmann::json(students).dump(), "application/json; charset=utf-8");
     });
 
-    // 3. POST /grades - Adaugă o notă pentru un student
+    // Theme 3: POST /grades
     server.Post("/grades", [&](const httplib::Request& req, httplib::Response& response) {
+        nlohmann::json body;
         try {
-            auto json_data = nlohmann::json::parse(req.body);
-            Grade grade;
-            grade.student_id = json_data.at("student_id").get<int>();
-            grade.subject = json_data.at("subject").get<std::string>();
-            grade.grade = json_data.at("grade").get<int>();
-
-            // Verificăm dacă studentul există (altfel 404)
-            if (!store.StudentExists(grade.student_id)) {
-                response.status = 404;
-                response.set_content(ErrorBody("not_found", "student does not exist").dump(), "application/json; charset=utf-8");
-                return;
-            }
-
-            // Verificăm regula de maximum K=5 note la aceeași materie (altfel 409 Conflict)
-            if (store.CountGradesForSubject(grade.student_id, grade.subject) >= 5) {
-                response.status = 409;
-                response.set_content(ErrorBody("conflict", "maximum 5 grades per subject allowed").dump(), "application/json; charset=utf-8");
-                return;
-            }
-
-            store.AddGrade(grade);
-            response.status = 201;
-            response.set_content(nlohmann::json(grade).dump(), "application/json; charset=utf-8");
+            body = nlohmann::json::parse(req.body);
         } catch (...) {
-            response.status = 400;
-            response.set_content(ErrorBody("bad_request", "invalid grade data").dump(), "application/json; charset=utf-8");
+            SendJsonError(response, 400, "validation", "invalid JSON payload");
+            return;
         }
+
+        if (!body.is_object() || !body.contains("student_id") || !body.contains("subject") || !body.contains("grade") ||
+            !body["student_id"].is_number_integer() || body["student_id"].is_boolean() ||
+            !body["subject"].is_string() ||
+            !body["grade"].is_number_integer() || body["grade"].is_boolean()) {
+            SendJsonError(response, 400, "validation", "fields 'student_id' (int), 'subject' (string), and 'grade' (int) are required");
+            return;
+        }
+
+        int student_id = body["student_id"].get<int>();
+        std::string subject = body["subject"].get<std::string>();
+        int grade_val = body["grade"].get<int>();
+
+        if (subject.empty() || static_cast<int>(subject.size()) > kMaxSubjectLength) {
+            SendJsonError(response, 400, "validation", "field 'subject' must be between 1 and 100 characters");
+            return;
+        }
+
+        if (grade_val < kMinGrade || grade_val > kMaxGrade) {
+            SendJsonError(response, 400, "validation", "field 'grade' must be an integer between 1 and 10");
+            return;
+        }
+
+        if (!store.StudentExists(student_id)) {
+            SendJsonError(response, 404, "not_found", "student does not exist");
+            return;
+        }
+
+        if (store.CountGradesForSubject(student_id, subject) >= kMaxGradesPerSubject) {
+            SendJsonError(response, 409, "conflict", "maximum 5 grades per subject allowed for a student");
+            return;
+        }
+
+        Grade created = store.AddGrade(student_id, subject, grade_val);
+        response.status = 201;
+        response.set_content(nlohmann::json(created).dump(), "application/json; charset=utf-8");
     });
 
-    // 4. GET /report?subject=... - Raport pe disciplină
+    // Theme 3: GET /students/{id}/grades
+    server.Get(R"(/students/([^/]+)/grades)", [&](const httplib::Request& req, httplib::Response& response) {
+        int student_id = 0;
+        if (!ParsePositiveId(req.matches[1].str(), student_id)) {
+            SendJsonError(response, 400, "validation", "invalid student id");
+            return;
+        }
+
+        if (!store.StudentExists(student_id)) {
+            SendJsonError(response, 404, "not_found", "student does not exist");
+            return;
+        }
+
+        std::vector<Grade> grades = store.GetStudentGrades(student_id);
+        std::optional<double> avg = store.CalculateStudentAverage(student_id);
+
+        nlohmann::json payload = {
+            {"grades", grades},
+            {"average", avg.has_value() ? nlohmann::json(avg.value()) : nlohmann::json(nullptr)},
+        };
+        response.set_content(payload.dump(), "application/json; charset=utf-8");
+    });
+
+    // Theme 3: GET /report?subject=...
     server.Get("/report", [&](const httplib::Request& req, httplib::Response& response) {
         if (!req.has_param("subject")) {
-            response.status = 400;
-            response.set_content(ErrorBody("bad_request", "missing subject parameter").dump(), "application/json; charset=utf-8");
+            SendJsonError(response, 400, "validation", "missing required query parameter 'subject'");
             return;
         }
 
         std::string subject = req.get_param_value("subject");
-        auto grades = store.GetGradesForReport(subject);
+        if (subject.empty() || static_cast<int>(subject.size()) > kMaxSubjectLength) {
+            SendJsonError(response, 400, "validation", "query parameter 'subject' must be between 1 and 100 characters");
+            return;
+        }
 
+        std::vector<int> grades = store.GetGradesForSubject(subject);
         if (grades.empty()) {
             nlohmann::json report = {
                 {"subject", subject},
-                {"count", 0},
                 {"average", nullptr},
                 {"min", nullptr},
-                {"max", nullptr}
+                {"max", nullptr},
+                {"count", 0},
             };
             response.set_content(report.dump(), "application/json; charset=utf-8");
             return;
         }
 
         int sum = 0;
-        int min_val = grades[0];
-        int max_val = grades[0];
+        int min_val = grades.front();
+        int max_val = grades.front();
         for (int g : grades) {
             sum += g;
-            if (g < min_val) min_val = g;
-            if (g > max_val) max_val = g;
+            if (g < min_val) {
+                min_val = g;
+            }
+            if (g > max_val) {
+                max_val = g;
+            }
         }
 
-        double avg = RoundToTwoDecimals(static_cast<double>(sum) / grades.size());
-
+        double avg = RoundToTwoDecimals(static_cast<double>(sum) / static_cast<double>(grades.size()));
         nlohmann::json report = {
             {"subject", subject},
-            {"count", grades.size()},
             {"average", avg},
             {"min", min_val},
-            {"max", max_val}
+            {"max", max_val},
+            {"count", static_cast<int>(grades.size())},
         };
-
         response.set_content(report.dump(), "application/json; charset=utf-8");
     });
 
-    // Handler-ul de eroare 404
     server.set_error_handler([](const httplib::Request&, httplib::Response& response) {
         if (response.status == 404) {
             response.set_content(ErrorBody("not_found", "route does not exist").dump(),
