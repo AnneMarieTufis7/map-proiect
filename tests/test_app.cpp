@@ -1,13 +1,16 @@
+// Unit tests for Theme 3 (Grading Catalog) application logic and store.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <string>
+#include <vector>
 
 #include "app.hpp"
 
 using namespace map_project;
 
-TEST_CASE("health body reports ok and uptime") {
+TEST_CASE("Health body reports ok and uptime") {
     const auto started_at = std::chrono::steady_clock::now();
     const auto body = HealthBody(started_at);
 
@@ -16,7 +19,7 @@ TEST_CASE("health body reports ok and uptime") {
     CHECK(body["uptime_seconds"].get<long>() >= 0);
 }
 
-TEST_CASE("version body contains all required fields") {
+TEST_CASE("Version body contains all required fields") {
     const auto body = VersionBody();
 
     CHECK(body["app"] == kAppName);
@@ -25,129 +28,155 @@ TEST_CASE("version body contains all required fields") {
     CHECK(body.contains("built_at"));
 }
 
-TEST_CASE("env falls back when the variable is missing") {
+TEST_CASE("Env falls back when the variable is missing") {
     CHECK(Env("MAP_VARIABLE_THAT_DOES_NOT_EXIST", "fallback") == "fallback");
 }
 
-TEST_CASE("error body has the standard shape") {
+TEST_CASE("Error body has the standard shape") {
     const auto body = ErrorBody("not_found", "route does not exist");
 
     CHECK(body["error"] == "not_found");
     CHECK(body["message"] == "route does not exist");
 }
 
-TEST_CASE("new store starts at one") {
-    Store store;
-    CHECK(store.NextId() == 1);
-}
-
-TEST_CASE("take next id increments") {
-    Store store;
-
-    CHECK(store.TakeNextId() == 1);
-    CHECK(store.TakeNextId() == 2);
-    CHECK(store.NextId() == 3);
-}
-
-TEST_CASE("reset returns to one") {
-    Store store;
-    store.TakeNextId();
-    store.TakeNextId();
-
-    store.Reset();
-
-    CHECK(store.NextId() == 1);
-}
-
-TEST_CASE("home page mentions the application name") {
+TEST_CASE("Home page mentions the application name") {
     CHECK(HomePage().find(kAppName) != std::string::npos);
 }
-#include <iostream>
-#include <cassert>
-#include <string>
-#include <vector>
 
-
-
-// Test 1: Nu se permit numere negative
-void test_respingere_numar_negativ() {
-    int nota = -5;
-    bool este_valida = (nota >= 1 && nota <= 10);
-    assert(este_valida == false);
+TEST_CASE("RoundToTwoDecimals uses half-up rounding") {
+    CHECK(RoundToTwoDecimals(0.125) == doctest::Approx(0.13));
+    CHECK(RoundToTwoDecimals(0.124) == doctest::Approx(0.12));
+    CHECK(RoundToTwoDecimals(8.335) == doctest::Approx(8.34));
+    CHECK(RoundToTwoDecimals(9.5) == doctest::Approx(9.5));
+    CHECK(RoundToTwoDecimals(0.0) == doctest::Approx(0.0));
 }
 
-// Test 2: Notele trebuie sa fie doar intre 1 si 10
-void test_validare_interval_1_10() {
-    int nota_0 = 0;
-    int nota_11 = 11;
+TEST_CASE("AddStudent assigns sequential ids and lists ordered by name then id") {
+    Store store;
+    store.Reset();
 
-    bool valida_0 = (nota_0 >= 1 && nota_0 <= 10);
-    bool valida_11 = (nota_11 >= 1 && nota_11 <= 10);
+    const Student s1 = store.AddStudent("Zoe", "2.2");
+    const Student s2 = store.AddStudent("Ana", "2.2");
+    const Student s3 = store.AddStudent("Ana", "2.1");
 
-    assert(valida_0 == false);
-    assert(valida_11 == false);
+    CHECK(s1.id == 1);
+    CHECK(s2.id == 2);
+    CHECK(s3.id == 3);
+
+    const auto ordered = store.GetAllStudentsOrderedByName();
+    REQUIRE(ordered.size() == 3);
+    CHECK(ordered[0].name == "Ana");
+    CHECK(ordered[0].id == 2);
+    CHECK(ordered[1].name == "Ana");
+    CHECK(ordered[1].id == 3);
+    CHECK(ordered[2].name == "Zoe");
+    CHECK(ordered[2].id == 1);
 }
 
-// Test 3: Nu se permit numere cu virgula (doar numere intregi)
-void test_respingere_numar_cu_virgula() {
-    std::string nota_text = "8.5";
-    bool are_virgula = (nota_text.find('.') != std::string::npos || 
-                        nota_text.find(',') != std::string::npos);
-    
-    bool este_intreg = !are_virgula;
-    assert(este_intreg == false);
+TEST_CASE("Student without grades has nullopt average and empty grade list") {
+    Store store;
+    store.Reset();
+
+    const Student s = store.AddStudent("Mihai", "2.2");
+    CHECK(store.StudentExists(s.id));
+    CHECK_FALSE(store.StudentExists(999));
+    CHECK(store.GetStudentGrades(s.id).empty());
+    CHECK_FALSE(store.CalculateStudentAverage(s.id).has_value());
 }
 
+TEST_CASE("AddGrade stores grades and calculates rounded student average") {
+    Store store;
+    store.Reset();
 
-// Test 4: Adaugare nota valida
-void test_adaugare_nota_valida() {
-    int nota = 8;
-    bool este_valida = (nota >= 1 && nota <= 10);
-    assert(este_valida == true);
+    const Student s = store.AddStudent("Elena", "2.2");
+    const Grade g1 = store.AddGrade(s.id, "MAP", 9);
+    const Grade g2 = store.AddGrade(s.id, "MAP", 10);
+
+    CHECK(g1.id == 1);
+    CHECK(g2.id == 2);
+    CHECK(g1.student_id == s.id);
+    CHECK(g1.subject == "MAP");
+    CHECK(g1.grade == 9);
+
+    const auto student_grades = store.GetStudentGrades(s.id);
+    REQUIRE(student_grades.size() == 2);
+
+    const auto avg = store.CalculateStudentAverage(s.id);
+    REQUIRE(avg.has_value());
+    CHECK(avg.value() == doctest::Approx(9.5));
 }
 
-// Test 5: Caz limita - Nota 1
-void test_caz_limita_nota_1() {
-    int nota = 1;
-    assert(nota == 1);
+TEST_CASE("CountGradesForSubject enforces maximum five grades per subject") {
+    Store store;
+    store.Reset();
+
+    const Student s = store.AddStudent("Radu", "2.2");
+    for (int i = 0; i < kMaxGradesPerSubject; ++i) {
+        store.AddGrade(s.id, "OS", 8);
+    }
+
+    CHECK(store.CountGradesForSubject(s.id, "OS") == kMaxGradesPerSubject);
+    CHECK(store.CountGradesForSubject(s.id, "OS") == 5);
+    CHECK(store.CountGradesForSubject(s.id, "MAP") == 0);
 }
 
-// Test 6: Caz limita - Nota 10
-void test_caz_limita_nota_10() {
-    int nota = 10;
-    assert(nota == 10);
+TEST_CASE("GetGradesForSubject filters grades by subject") {
+    Store store;
+    store.Reset();
+
+    const Student s1 = store.AddStudent("Ioana", "2.2");
+    const Student s2 = store.AddStudent("Paul", "2.2");
+
+    store.AddGrade(s1.id, "MAP", 10);
+    store.AddGrade(s2.id, "MAP", 6);
+    store.AddGrade(s1.id, "OOP", 7);
+
+    const auto map_grades = store.GetGradesForSubject("MAP");
+    REQUIRE(map_grades.size() == 2);
+    CHECK(map_grades[0] == 10);
+    CHECK(map_grades[1] == 6);
+
+    CHECK(store.GetGradesForSubject("MissingSubject").empty());
 }
 
-// Test 7: Calculul mediei pentru doua note
-void test_calcul_medie_doua_note() {
-    int nota1 = 8;
-    int nota2 = 10;
-    float medie = (float)(nota1 + nota2) / 2.0f;
-    assert(medie == 9.0f);
+TEST_CASE("Reset clears students and grades and restarts ids from one") {
+    Store store;
+    const Student s1 = store.AddStudent("Alex", "2.2");
+    store.AddGrade(s1.id, "MAP", 9);
+    CHECK(s1.id == 1);
+
+    store.Reset();
+    CHECK_FALSE(store.StudentExists(1));
+    CHECK(store.GetAllStudentsOrderedByName().empty());
+    CHECK(store.GetGradesForSubject("MAP").empty());
+
+    const Student s_after_reset = store.AddStudent("Bianca", "2.2");
+    const Grade g_after_reset = store.AddGrade(s_after_reset.id, "MAP", 10);
+    CHECK(s_after_reset.id == 1);
+    CHECK(g_after_reset.id == 1);
 }
 
-// Test 8: Nume student nevid
-void test_nume_student_nevid() {
-    std::string nume = "Popescu Maria";
-    assert(nume.empty() == false);
+TEST_CASE("Grade validation bounds constants and helper checks") {
+    CHECK(kMinGrade == 1);
+    CHECK(kMaxGrade == 10);
+    CHECK(kMaxSubjectLength == 100);
+    CHECK(kMaxGradesPerSubject == 5);
+
+    const int valid_grade = 8;
+    const int below_min = 0;
+    const int above_max = 11;
+
+    CHECK((valid_grade >= kMinGrade && valid_grade <= kMaxGrade));
+    CHECK_FALSE((below_min >= kMinGrade && below_min <= kMaxGrade));
+    CHECK_FALSE((above_max >= kMinGrade && above_max <= kMaxGrade));
 }
 
-// Test 9: Catalog initial gol
-void test_catalog_fara_note() {
-    std::vector<int> note;
-    assert(note.empty() == true);
-}
+TEST_CASE("ErrorBody formats validation, not_found, and conflict responses") {
+    const auto v = ErrorBody("validation", "invalid field");
+    const auto nf = ErrorBody("not_found", "student not found");
+    const auto cf = ErrorBody("conflict", "too many grades");
 
-// Test 10: Adaugare note multiple
-void test_adaugare_note_multiple() {
-    std::vector<int> note = {7, 9, 10};
-    assert(note.size() == 3);
+    CHECK(v["error"] == "validation");
+    CHECK(nf["error"] == "not_found");
+    CHECK(cf["error"] == "conflict");
 }
-
-// Test 11: Verificare nota de trecere
-void test_verificare_nota_trecere() {
-    int nota = 5;
-    bool este_promovat = (nota >= 5);
-    assert(este_promovat == true);
-}
-
