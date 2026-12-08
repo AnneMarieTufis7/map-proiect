@@ -1,5 +1,6 @@
 // HTTP server wiring the common contract and Theme 3 (Grading Catalog) routes.
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -36,6 +37,31 @@ void SendJsonError(httplib::Response& res, int status, const std::string& code, 
     res.set_content(map_project::ErrorBody(code, msg).dump(), "application/json; charset=utf-8");
 }
 
+bool ReadRequiredEnv(const char* name, std::string& out_val) {
+    const char* raw = std::getenv(name);
+    if (raw == nullptr || *raw == '\0') {
+        return false;
+    }
+    out_val = raw;
+    return true;
+}
+
+bool IsValidBasicAdminAuth(const httplib::Request& req) {
+    std::string admin_user;
+    std::string admin_password;
+    if (!ReadRequiredEnv("ADMIN_USER", admin_user) || !ReadRequiredEnv("ADMIN_PASSWORD", admin_password)) {
+        return false;
+    }
+
+    if (!req.has_header("Authorization")) {
+        return false;
+    }
+
+    const std::string auth_header = req.get_header_value("Authorization");
+    const std::string expected_header = "Basic " + map_project::Base64Encode(admin_user + ":" + admin_password);
+    return auth_header == expected_header;
+}
+
 }  // namespace
 
 int main() {
@@ -61,6 +87,16 @@ int main() {
 
     server.Get("/", [](const httplib::Request&, httplib::Response& response) {
         response.set_content(HomePage(), "text/html; charset=utf-8");
+    });
+
+    // 4.2 Protected admin route: GET /admin/stats
+    server.Get("/admin/stats", [&](const httplib::Request& req, httplib::Response& response) {
+        if (!IsValidBasicAdminAuth(req)) {
+            SendJsonError(response, 401, "unauthorized", "invalid or missing admin credentials");
+            return;
+        }
+        response.status = 200;
+        response.set_content(store.GetStats().dump(), "application/json; charset=utf-8");
     });
 
     // Theme 3: POST /students
