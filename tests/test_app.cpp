@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -28,8 +29,18 @@ TEST_CASE("Version body contains all required fields") {
     CHECK(body.contains("built_at"));
 }
 
-TEST_CASE("Env falls back when the variable is missing") {
+TEST_CASE("Env reads set variables and falls back when missing or empty") {
     CHECK(Env("MAP_VARIABLE_THAT_DOES_NOT_EXIST", "fallback") == "fallback");
+
+#if defined(_POSIX_C_SOURCE) || defined(__unix__) || defined(__APPLE__)
+    setenv("MAP_TEST_ENV_VAR", "custom_value", 1);
+    CHECK(Env("MAP_TEST_ENV_VAR", "fallback") == "custom_value");
+
+    setenv("MAP_TEST_ENV_VAR", "", 1);
+    CHECK(Env("MAP_TEST_ENV_VAR", "fallback") == "fallback");
+
+    unsetenv("MAP_TEST_ENV_VAR");
+#endif
 }
 
 TEST_CASE("Error body has the standard shape") {
@@ -49,6 +60,7 @@ TEST_CASE("RoundToTwoDecimals uses half-up rounding") {
     CHECK(RoundToTwoDecimals(8.335) == doctest::Approx(8.34));
     CHECK(RoundToTwoDecimals(9.5) == doctest::Approx(9.5));
     CHECK(RoundToTwoDecimals(0.0) == doctest::Approx(0.0));
+    CHECK(RoundToTwoDecimals(-3.45) == doctest::Approx(0.0));
 }
 
 TEST_CASE("AddStudent assigns sequential ids and lists ordered by name then id") {
